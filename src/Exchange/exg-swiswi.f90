@@ -73,6 +73,7 @@ module SwiSwiExchangeModule
     procedure :: source_options
     procedure :: get_dsfdhs
     procedure :: get_dssdhf
+    procedure :: get_dssdhf_sto
     procedure :: connects_model => swi_swi_connects_model
 
   end type SwiSwiExchangeType
@@ -643,7 +644,12 @@ contains
     termf = -rho2 * tthk * dsfdhs
     rtermf = termf * hs
 
-    dssdhf = this%get_dssdhf(n)
+    if (this%gwf_salt%swi%tracks_empty_cells() .and. &
+        this%gwf_salt%iss == 0) then
+      dssdhf = this%get_dssdhf_sto(n)
+    else
+      dssdhf = this%get_dssdhf(n)
+    end if
     terms = -rho2 * tthk * dssdhf
     rterms = terms * hf
 
@@ -841,6 +847,44 @@ contains
     dssdhf = (ssp - ss) / (DTWO * DEREPS)
 
   end function get_dssdhf
+
+  !> @ brief Calculate dSs/dhf for the cross-fluid storage term of a
+  !! saltwater model that follows empty cells
+  !!
+  !! Where the saltwater model follows the interface below the bottom of
+  !! cells without saltwater (GwfSwiType tracks_empty_cells), its storage
+  !! depends on the interface through salt_sto_fraction, which continues
+  !! below the cell bottom, and no longer through the saturated cell fraction
+  !! that get_dssdhf differentiates. The fraction has corners below the cell
+  !! bottom, so its derivative is used there; above the bottom, a central
+  !! difference as in get_dssdhf. It applies in a transient stress period of
+  !! the saltwater model: in a steady-state one that model has no storage.
+  !<
+  function get_dssdhf_sto(this, n) result(dssdhf)
+    ! dummy
+    class(SwiSwiExchangeType) :: this !<  SwiSwiExchangeType
+    integer(I4B), intent(in) :: n !< node number
+    real(DP) :: dssdhf !< derivative of the storage fraction with respect to hf
+    ! local
+    real(DP) :: z !< zeta
+    real(DP) :: zm !< zeta with negative perturbation
+    real(DP) :: zp !< zeta with positive perturbation
+
+    associate (swi => this%gwf_salt%swi, &
+               satomega => this%gwf_salt%sto%satomega)
+      z = swi%get_zetanew(n)
+      if (z < this%gwf_salt%dis%bot(n)) then
+        dssdhf = -swi%alphaf * &
+                 swi%salt_sto_fraction_derivative(n, z, satomega)
+      else
+        zm = swi%get_zetanew(n, eps_fresh=-DEREPS)
+        zp = swi%get_zetanew(n, eps_fresh=DEREPS)
+        dssdhf = (swi%salt_sto_fraction(n, zp, satomega) - &
+                  swi%salt_sto_fraction(n, zm, satomega)) / (DTWO * DEREPS)
+      end if
+    end associate
+
+  end function get_dssdhf_sto
 
   !> @brief Should return true when the exchange should be added to the
   !! solution where the model resides

@@ -45,6 +45,12 @@ module GwfSwiModule
   real(DP), parameter :: DEFAULT_RELDENSDIFF = 0.025D0 !< default relative density difference, (rhos - rhof) / rhof, for 1000. and 1025.
   real(DP), parameter :: ZONE_MINIMUM_THICKNESS = 1.d-3 !< minimum thickness of saltwater or freshwater zone to avoid numerical issues
   real(DP), parameter :: VRESTRICT_SMOOTH_FRACTION = 1.0d-1 !< fraction of cell thickness over which the two-fluid vertical flow restriction is smoothed
+  !> slope of the saltwater storage fraction in the band below the cell
+  !! bottom, as a fraction of its slope within the cell (salt_sto_fraction)
+  real(DP), parameter :: EMPTY_STORAGE_FACTOR = 3.0d-3
+  !> part of the conductance floor that the saltwater model adds as a deferred
+  !! correction (swinpf_fc_conn)
+  real(DP), parameter :: DEFERRED_FLOOR_FACTOR = 1.0d-1
 
   type, extends(NumericalPackageType) :: GwfSwiType
 
@@ -108,6 +114,12 @@ module GwfSwiModule
     procedure :: set_head_pointers
     procedure :: get_zetanew
     procedure :: get_zetaold
+    procedure :: tracks_empty_cells
+    procedure :: empty_zeta
+    procedure :: below_empty_band
+    procedure :: salt_sto_fraction
+    procedure :: salt_sto_fraction_old
+    procedure :: salt_sto_fraction_derivative
     procedure, private :: update_zeta
 
   end type GwfSwiType
@@ -869,6 +881,216 @@ contains
                         this%alphas, this%hsaltold(n))
   end function get_zetaold
 
+  !> @brief True where the saltwater model follows the interface below the
+  !! bottom of a cell that holds no saltwater
+  !!
+  !! That is the saltwater model of a two-fluid simulation with Newton,
+  !! upstream weighting and the STO Package, where the conductance floor of a
+  !! transient stress period is a deferred correction (swinpf_floor_deferred)
+  !! and so no longer ties the saltwater head of such a cell to its
+  !! neighbours. Without the STO Package the model is steady, and it has no
+  !! storage to follow the interface with.
+  !<
+  function tracks_empty_cells(this) result(tracks)
+    ! dummy
+    class(GwfSwiType), intent(in) :: this !< this instance
+    ! return
+    logical(LGP) :: tracks
+    !
+    tracks = this%isaltwater == 1 .and. this%inoupstream == 0 .and. &
+             this%inewton /= 0 .and. this%insto > 0
+  end function tracks_empty_cells
+
+  !> @brief Lowest interface elevation that the saltwater model follows in
+  !! cell n
+  !!
+  !! VRESTRICT_SMOOTH_FRACTION of the cell thickness below the cell bottom. The
+  !! freshwater model's vertical flow restriction (swinpf_vcondf) senses the
+  !! interface down to half of that depth below the bottom of an upper cell,
+  !! so an interface held here does not restrict the freshwater flow.
+  !<
+  function empty_zeta(this, n) result(zeta)
+    ! dummy
+    class(GwfSwiType), intent(in) :: this !< this instance
+    integer(I4B), intent(in) :: n !< cell number
+    ! return
+    real(DP) :: zeta
+    !
+    zeta = this%dis%bot(n) - VRESTRICT_SMOOTH_FRACTION * &
+           (this%dis%top(n) - this%dis%bot(n))
+  end function empty_zeta
+
+  !> @brief True where an interface at elevation zeta is below the storage
+  !! band of cell n
+  !!
+  !! The band ends at empty_zeta. The tolerance counts an interface that
+  !! roundoff has left just below empty_zeta as in the band, so that the
+  !! storage there has the slope of the band and not the zero slope below it.
+  !<
+  function below_empty_band(this, n, zeta) result(below)
+    ! dummy
+    class(GwfSwiType), intent(in) :: this !< this instance
+    integer(I4B), intent(in) :: n !< cell number
+    real(DP), intent(in) :: zeta !< interface elevation
+    ! return
+    logical(LGP) :: below
+    ! local
+    real(DP) :: zmin
+    !
+    zmin = this%empty_zeta(n)
+    below = zeta < zmin - DEM6 * (this%dis%bot(n) - zmin)
+  end function below_empty_band
+
+  !> @brief Fraction of cell n that the saltwater storage holds for an
+  !! interface at elevation zeta
+  !!
+  !! This is the saturated cell fraction below the interface, except in a
+  !! saltwater model that follows empty cells (tracks_empty_cells). There the
+  !! fraction continues below the cell bottom, at EMPTY_STORAGE_FACTOR of its
+  !! slope, down to empty_zeta, and is constant below that.
+  !!
+  !! In a cell that holds no saltwater, no flow or storage term depends on the
+  !! saltwater head, so nothing determines it. Pumping lowers the freshwater
+  !! head, the interface computed from the two heads rises, and it stops only
+  !! at the cell bottom, where the storage term holds it no closer than the
+  !! solver tolerance allows; that shows as saltwater in a cell that none has
+  !! flowed into. With the band, the rising interface stops at empty_zeta
+  !! instead. It cannot rise through the band unless saltwater flows in to
+  !! fill it, so from there on the saltwater head follows the freshwater
+  !! head.
+  !!
+  !! Below empty_zeta the saltwater head is still not determined. The storage
+  !! does not change with it, and the conductance floor that ties it to its
+  !! neighbours carries no flow (swinpf_fc_conn), so the head stays where the
+  !! solution leaves it.
+  !!
+  !! The band is fictitious storage, and it is negative. The fraction is
+  !! DHALF * (DONE - av) at the cell bottom, with av = 1 / (1 - satomega):
+  !! the linear part of the smoothed fraction of the cell, continued to the
+  !! cell bottom, which is about -5e-7 for the smoothing interval of 1e-6
+  !! that STO uses with Newton. A cell whose interface is at empty_zeta
+  !! therefore holds less than no saltwater, by EMPTY_STORAGE_FACTOR times
+  !! VRESTRICT_SMOOTH_FRACTION of the cell's storage. Saltwater that enters
+  !! an empty cell makes up that deficit before the interface rises above the
+  !! cell bottom. The saltwater budget reports it as storage, so the budget
+  !! closes, but that volume is in no interface elevation that is saved: the
+  !! saltwater volume computed from the saved interface is short by the band
+  !! of every cell that saltwater has entered.
+  !!
+  !! The band also bounds what a solver residual can do. A residual in the
+  !! equation of an empty cell changes the saltwater in the band by the
+  !! residual times the length of the time step, and no saltwater shows in
+  !! the cell while that is less than the volume of the band. It is not a
+  !! guarantee at any closure: the residual that a loose closure criterion
+  !! admits, over a long time step or in a small cell, can exceed the band.
+  !!
+  !! The band is storage, which a steady-state stress period does not have.
+  !! Nothing would then determine the saltwater head of a cell without
+  !! saltwater, so in a steady-state period the conductance floor stays a
+  !! conductance (swinpf_floor_deferred) and ties that head to its neighbours,
+  !! as it does without Newton. A steady-state period therefore has no such
+  !! protection, and a steady pumping period can still leave saltwater in a
+  !! well cell with none around it.
+  !!
+  !! The quadratic smoothing of the fraction at the cell bottom is left out
+  !! here, so that the slope does not pass through zero between the band and
+  !! the cell.
+  !<
+  function salt_sto_fraction(this, n, zeta, satomega) result(frac)
+    ! dummy
+    class(GwfSwiType), intent(in) :: this !< this instance
+    integer(I4B), intent(in) :: n !< cell number
+    real(DP), intent(in) :: zeta !< interface elevation
+    real(DP), intent(in) :: satomega !< smoothing interval of the fraction
+    ! return
+    real(DP) :: frac
+    ! local
+    real(DP) :: tp, bt, av
+    !
+    tp = this%dis%top(n)
+    bt = this%dis%bot(n)
+    frac = sQuadraticSaturation(tp, bt, zeta, satomega)
+    if (.not. this%tracks_empty_cells()) return
+    if (zeta - bt >= satomega * (tp - bt)) return
+    av = DONE / (DONE - satomega)
+    if (zeta >= bt) then
+      frac = av * (zeta - bt) / (tp - bt) + DHALF * (DONE - av)
+    else
+      frac = EMPTY_STORAGE_FACTOR * av * &
+             (max(zeta, this%empty_zeta(n)) - bt) / (tp - bt) + &
+             DHALF * (DONE - av)
+    end if
+  end function salt_sto_fraction
+
+  !> @brief Fraction of cell n that the saltwater storage held at the start
+  !! of the time step, as the storage change of the time step counts it
+  !!
+  !! This is salt_sto_fraction at the old interface, zetaold, except where
+  !! the interface was in the band at the start of the time step and is now
+  !! below it. There the fraction at the base of the band is returned, so
+  !! the storage of the cell does not change over the time step.
+  !!
+  !! Below the band the storage does not change with the saltwater head, so
+  !! a head change cannot remove a residual of the storage equation. A cell
+  !! that ended the last time step in the band, if only by what the closure
+  !! criterion left, and whose head a later iteration puts below the band,
+  !! would keep the saltwater of the band as a residual that nothing in its
+  !! equation can take up. Its head then creeps toward the band, by a change
+  !! in each iteration that can stay above the closure criterion. The cell
+  !! therefore gives up the saltwater it held in the band when its interface
+  !! leaves the band downward. That is at most the volume of the band, it is
+  !! fictitious storage, and it is left out of the storage budget in the same
+  !! way (swisto_cq_salt), so the budget of the time step closes. Saltwater
+  !! in the cell itself (zetaold at or above the cell bottom) is not given
+  !! up.
+  !<
+  function salt_sto_fraction_old(this, n, zetaold, zeta, satomega) result(frac)
+    ! dummy
+    class(GwfSwiType), intent(in) :: this !< this instance
+    integer(I4B), intent(in) :: n !< cell number
+    real(DP), intent(in) :: zetaold !< interface elevation at the start of the step
+    real(DP), intent(in) :: zeta !< interface elevation
+    real(DP), intent(in) :: satomega !< smoothing interval of the fraction
+    ! return
+    real(DP) :: frac
+    !
+    if (zetaold < this%dis%bot(n) .and. this%below_empty_band(n, zeta)) then
+      frac = this%salt_sto_fraction(n, zeta, satomega)
+    else
+      frac = this%salt_sto_fraction(n, zetaold, satomega)
+    end if
+  end function salt_sto_fraction_old
+
+  !> @brief Derivative of salt_sto_fraction with respect to zeta
+  !!
+  !! Zero below the band (below_empty_band), where the fraction is constant.
+  !<
+  function salt_sto_fraction_derivative(this, n, zeta, satomega) result(deriv)
+    ! dummy
+    class(GwfSwiType), intent(in) :: this !< this instance
+    integer(I4B), intent(in) :: n !< cell number
+    real(DP), intent(in) :: zeta !< interface elevation
+    real(DP), intent(in) :: satomega !< smoothing interval of the fraction
+    ! return
+    real(DP) :: deriv
+    ! local
+    real(DP) :: tp, bt, av
+    !
+    tp = this%dis%top(n)
+    bt = this%dis%bot(n)
+    deriv = sQuadraticSaturationDerivative(tp, bt, zeta, satomega)
+    if (.not. this%tracks_empty_cells()) return
+    if (zeta - bt >= satomega * (tp - bt)) return
+    av = DONE / (DONE - satomega)
+    if (zeta >= bt) then
+      deriv = av / (tp - bt)
+    else if (.not. this%below_empty_band(n, zeta)) then
+      deriv = EMPTY_STORAGE_FACTOR * av / (tp - bt)
+    else
+      deriv = DZERO
+    end if
+  end function salt_sto_fraction_derivative
+
   !> @brief Calculate zeta surface
   !<
   subroutine update_zeta(this)
@@ -1032,7 +1254,10 @@ contains
   !> @brief SWI NPF formulation: fill the matrix for connection ipos.
   !!
   !! Adds the fluid-zone conductance from swinpf_condf to the off-diagonal and
-  !! diagonal positions of both cells of the connection.
+  !! diagonal positions of both cells of the connection. Where
+  !! swinpf_floor_deferred holds, it also adds DEFERRED_FLOOR_FACTOR of the
+  !! conductance floor as a deferred correction, whose flow is cancelled on the
+  !! right-hand side.
   !<
   subroutine swinpf_fc_conn(this, n, m, ipos, matrix_sln, rhs, idxglo, hnew)
     class(SwiNpfFormulationType), intent(inout) :: this
@@ -1046,18 +1271,95 @@ contains
     ! local
     type(GwfNpfType), pointer :: npf
     integer(I4B) :: idiag, isymcon, idiagm
-    real(DP) :: condf
+    real(DP) :: condf, cdefer
     !
     npf => this%npf
     condf = swinpf_condf(this, n, m, ipos, hnew)
     idiag = npf%dis%con%ia(n)
     isymcon = npf%dis%con%isym(ipos)
     idiagm = npf%dis%con%ia(m)
-    call matrix_sln%add_value_pos(idxglo(ipos), condf)
-    call matrix_sln%add_value_pos(idxglo(idiag), -condf)
-    call matrix_sln%add_value_pos(idxglo(isymcon), condf)
-    call matrix_sln%add_value_pos(idxglo(idiagm), -condf)
+    !
+    ! -- saltwater model, transient: the conductance floor is a deferred
+    !    correction. The shortfall below the deferred floor is added to the
+    !    matrix, which keeps the system nonsingular where the saltwater zone
+    !    has vanished, and its flow at the current heads is cancelled on the
+    !    right-hand side. At convergence it carries no flow, so saltwater moves
+    !    only through cells that hold it: a fixed floor would let the
+    !    saltwater-head gradient that pumping induces in cells without saltwater
+    !    carry saltwater through them and deposit it where the freshwater head
+    !    is lowest, such as a well cell with no saltwater around it.
+    !
+    !    The shortfall is in the matrix and not in the residual, so it slows
+    !    the iteration wherever it is not small beside the conductance that
+    !    carries flow. A column of cells without saltwater next to a toe cell
+    !    that holds less saltwater than ZONE_MINIMUM_THICKNESS is tied to it by
+    !    a conductance below the floor, and its head then nears that of the toe
+    !    cell by the fraction cond / (cond + shortfall) in each iteration. The
+    !    deferred floor is therefore DEFERRED_FLOOR_FACTOR of the floor. A much
+    !    smaller factor fails more often: the deferred floor also limits the
+    !    head change that one iteration gives a cell without saltwater.
+    cdefer = DZERO
+    if (swinpf_floor_deferred(this) .and. &
+        npf%ibound(n) /= 0 .and. npf%ibound(m) /= 0) then
+      cdefer = max(DEFERRED_FLOOR_FACTOR * &
+                   swinpf_condfloor(this, n, m, ipos) - condf, DZERO)
+      rhs(n) = rhs(n) + cdefer * (hnew(m) - hnew(n))
+      rhs(m) = rhs(m) + cdefer * (hnew(n) - hnew(m))
+    end if
+    call matrix_sln%add_value_pos(idxglo(ipos), condf + cdefer)
+    call matrix_sln%add_value_pos(idxglo(idiag), -condf - cdefer)
+    call matrix_sln%add_value_pos(idxglo(isymcon), condf + cdefer)
+    call matrix_sln%add_value_pos(idxglo(idiagm), -condf - cdefer)
   end subroutine swinpf_fc_conn
+
+  !> @brief SWI NPF formulation: conductance floor for connection ipos, the
+  !! conductance of a minimum-thickness zone for a horizontal connection and
+  !! DEM6 of the saturated conductance for a vertical one.
+  !<
+  function swinpf_condfloor(this, n, m, ipos) result(cfloor)
+    class(SwiNpfFormulationType), intent(inout) :: this
+    integer(I4B), intent(in) :: n
+    integer(I4B), intent(in) :: m
+    integer(I4B), intent(in) :: ipos
+    real(DP) :: cfloor
+    ! local
+    type(GwfNpfType), pointer :: npf
+    integer(I4B) :: jas
+    !
+    npf => this%npf
+    jas = npf%dis%con%jas(ipos)
+    if (npf%dis%con%ihc(jas) == C3D_VERTICAL) then
+      cfloor = npf%condsat(jas) * DEM6
+    else
+      cfloor = npf%condsat(jas) * ZONE_MINIMUM_THICKNESS / &
+               min(npf%dis%top(n) - npf%dis%bot(n), &
+                   npf%dis%top(m) - npf%dis%bot(m))
+    end if
+  end function swinpf_condfloor
+
+  !> @brief SWI NPF formulation: true where the conductance floor is applied as
+  !! a deferred correction in swinpf_fc_conn rather than as a limit in
+  !! swinpf_condf and swinpf_vcondf. That is the saltwater model with upstream
+  !! weighting and Newton, in a transient stress period. Without Newton, or
+  !! with DEV_NO_UPSTREAM_WEIGHTING, the fluid-zone conductance is a cell
+  !! average that vanishes next to an empty cell, the floor is then the only
+  !! conductance, and it stays a limit.
+  !!
+  !! It also stays a limit in a steady-state stress period. A deferred floor
+  !! carries no flow, so the saltwater head of a cell without saltwater is
+  !! held only by the storage band below the cell bottom (salt_sto_fraction),
+  !! and a steady-state period has no storage. With the floor deferred there,
+  !! a steady-state solution leaves those heads wherever the iteration put
+  !! them, which can be hundreds of metres below the heads of the cells that
+  !! hold saltwater, and a later time step in which the toe reaches such a
+  !! cell does not converge.
+  !<
+  function swinpf_floor_deferred(this) result(deferred)
+    class(SwiNpfFormulationType), intent(in) :: this
+    logical(LGP) :: deferred
+    !
+    deferred = this%swi%tracks_empty_cells() .and. this%swi%iss == 0
+  end function swinpf_floor_deferred
 
   !> @brief SWI NPF formulation: Newton terms for connection ipos.
   !! Mirrors fn_default_flow but uses the derivative of the fluid-zone saturated
@@ -1139,9 +1441,12 @@ contains
   !> @brief SWI NPF formulation: intercell (FLOW-JA-FACE) flow for connection
   !! ipos, using the same fluid-zone conductance as swinpf_fc so the cell-by-cell
   !! flows are consistent with the matrix fill (and hence the CHD/GHB budgets,
-  !! which are recovered from the flowja residual). Handles both horizontal and
-  !! vertical connections: swinpf_condf routes vertical connections to the
-  !! buoyancy-restricted conductance (swinpf_vcondf).
+  !! which are recovered from the flowja residual). The deferred floor of
+  !! swinpf_fc_conn is left out: it carries no flow at convergence, and the
+  !! flow it carried in the last solve, at most the deferred floor times the
+  !! head change over that iteration, is within the solver tolerance. Handles
+  !! both horizontal and vertical connections: swinpf_condf routes vertical
+  !! connections to the buoyancy-restricted conductance (swinpf_vcondf).
   !<
   subroutine swinpf_cq_conn(this, n, m, ipos, flowja, h_new)
     class(SwiNpfFormulationType), intent(inout) :: this
@@ -1166,10 +1471,11 @@ contains
   !! zone (S^s, between the bottom and zeta). The conductance follows the model's
   !! Newton setting (via hcond): the NPF cell averaging for Picard, upstream
   !! weighting for Newton. Limited from below by the conductance of a
-  !! minimum-thickness zone so that a vanished fluid zone keeps a nonzero
-  !! conductance. Vertical connections are passed to
-  !! swinpf_vcondf. Shared by fc and cq so the matrix fill and the cell-by-cell
-  !! flow use the same conductance.
+  !! minimum-thickness zone (swinpf_condfloor) so that a vanished fluid zone
+  !! keeps a nonzero conductance, except where swinpf_floor_deferred holds:
+  !! there swinpf_fc_conn applies the floor as a deferred correction.
+  !! Vertical connections are passed to swinpf_vcondf. Shared by fc and cq so
+  !! the matrix fill and the cell-by-cell flow use the same conductance.
   !<
   function swinpf_condf(this, n, m, ipos, hnew) result(condf)
     class(SwiNpfFormulationType), intent(inout) :: this
@@ -1182,7 +1488,7 @@ contains
     type(GwfNpfType), pointer :: npf
     integer(I4B) :: ihc, jas, ictn, ictm
     real(DP) :: hyn, hym, cond, condsw
-    real(DP) :: satn_s, satm_s, tn, tm, bn, bm, tthkn, tthkm
+    real(DP) :: satn_s, satm_s, tn, tm, bn, bm
     real(DP) :: satn_f, satm_f, swn, swm
     !
     npf => this%npf
@@ -1197,8 +1503,6 @@ contains
     tm = npf%dis%top(m)
     bn = npf%dis%bot(n)
     bm = npf%dis%bot(m)
-    tthkn = tn - bn
-    tthkm = tm - bm
     hyn = npf%hy_eff(n, m, ihc, ipos=ipos)
     hym = npf%hy_eff(m, n, ihc, ipos=ipos)
     !
@@ -1230,8 +1534,7 @@ contains
                     satn_f, satm_f, hyn, hym, tn, tm, bn, bm, &
                     npf%dis%con%cl1(jas), npf%dis%con%cl2(jas), &
                     npf%dis%con%hwva(jas))
-      condf = max(condf, npf%condsat(jas) * ZONE_MINIMUM_THICKNESS / &
-                  min(tthkn, tthkm))
+      condf = max(condf, swinpf_condfloor(this, n, m, ipos))
       return
     end if
     !
@@ -1269,8 +1572,11 @@ contains
     !    producing a zero/negative row -- a singular system, or an unphysical
     !    negative conductance where S^s > S^w -- without perturbing normally
     !    saturated cells.
-    condf = max(condf, npf%condsat(jas) * ZONE_MINIMUM_THICKNESS / &
-                min(tthkn, tthkm))
+    !    Where swinpf_floor_deferred holds, the floor is applied in
+    !    swinpf_fc_conn instead, as a deferred correction that carries no flow
+    !    at convergence.
+    if (.not. swinpf_floor_deferred(this)) &
+      condf = max(condf, swinpf_condfloor(this, n, m, ipos))
   end function swinpf_condf
 
   !> @brief SWI NPF formulation: vertical conductance for a connection between an
@@ -1294,7 +1600,9 @@ contains
   !! of the cell whose interface is being tested (the upper cell for freshwater,
   !! the lower cell for saltwater), so it is meaningful when the two cells differ
   !! in thickness. The restricted case is reduced to a residual (1e-6)
-  !! conductance rather than zero, to avoid a singular row.
+  !! conductance rather than zero, to avoid a singular row; where
+  !! swinpf_floor_deferred holds, swinpf_fc_conn applies it as a deferred
+  !! correction instead.
   !<
   function swinpf_vcondf(this, n, m, ipos, hnew) result(condf)
     class(SwiNpfFormulationType), intent(inout) :: this
@@ -1366,8 +1674,12 @@ contains
                    dydx, sface)
       factor = DONE - (DONE - sface) * sup
     end if
-    ! -- reduce (not zero) to avoid a singular row where a fluid is blocked
-    condf = npf%condsat(jas) * max(factor, DEM6)
+    ! -- reduce (not zero) to avoid a singular row where a fluid is blocked;
+    !    where swinpf_floor_deferred holds, this floor is applied in
+    !    swinpf_fc_conn instead, as a deferred correction
+    condf = npf%condsat(jas) * factor
+    if (.not. swinpf_floor_deferred(this)) &
+      condf = max(condf, swinpf_condfloor(this, n, m, ipos))
   end function swinpf_vcondf
 
   !> @brief SWI flow-reduction provider: factor for a withdrawal from cell n,
@@ -1791,7 +2103,9 @@ contains
   !! saltwater storage is over the salt column S^s = sat(zeta), which is
   !! bottom-referenced and driven by h^s (dzeta/dh^s = alphas).
   !! Residual-consistent chord in fc; the smoothed interface tangent is added
-  !! in swisto_fn_salt.
+  !! in swisto_fn_salt. The drainable term uses salt_sto_fraction, which
+  !! continues the column below the cell bottom where the model follows empty
+  !! cells; the compressible term uses the salt column itself.
   !<
   subroutine swisto_fc_salt(this, n, matrix_sln, rhs, idxglo, h_old, h_new)
     use TdisModule, only: delt
@@ -1808,7 +2122,7 @@ contains
     integer(I4B) :: idiag
     real(DP) :: tled, tp, bt, tthk
     real(DP) :: sc1, rho1, rho1old, sc2, rho2, rho2old
-    real(DP) :: ssnew, ssold, aterm, rhsterm, rate_s
+    real(DP) :: ssnew, ssold, zeta, aterm, rhsterm, rate_s
     !
     sto => this%sto
     tled = DONE / delt
@@ -1836,7 +2150,13 @@ contains
     ! -- drainable (Sy) over the salt column, residual-consistent chord. The
     !    residual contribution is +rate_s (the saltwater's own storage); the
     !    chord diagonal d(rate_s)/dh^s ~ -alphas*rho2 (interior) is applied only
-    !    while the interface is within the cell.
+    !    while the saltwater storage changes with the head: while the interface
+    !    is within the cell, and, where the model follows empty cells, also in
+    !    the storage band below the cell bottom.
+    !    The two cases are written out separately, and the second as it was
+    !    before the band, so that a model that does not follow empty cells
+    !    (Picard, or no upstream weighting) evaluates the same expressions as
+    !    before and its results do not change in the last bits.
     sc2 = SyCapacity(sto%dis%area(n), this%swi%sy(n))
     rho2 = sc2 * tled
     if (sto%integratechanges /= 0) then
@@ -1844,11 +2164,22 @@ contains
     else
       rho2old = rho2
     end if
-    rate_s = rho2old * tthk * ssold - rho2 * tthk * ssnew
-    if (ssnew > DZERO .and. ssnew < DONE) then
-      aterm = -rho2 * this%swi%alphas
-    else
+    if (this%swi%tracks_empty_cells()) then
+      zeta = this%swi%get_zetanew(n)
+      rate_s = rho2old * tthk * &
+               this%swi%salt_sto_fraction_old(n, this%swi%get_zetaold(n), &
+                                              zeta, sto%satomega) - &
+               rho2 * tthk * this%swi%salt_sto_fraction(n, zeta, sto%satomega)
       aterm = DZERO
+      if (this%swi%salt_sto_fraction_derivative(n, zeta, sto%satomega) > &
+          DZERO) aterm = -rho2 * this%swi%alphas
+    else
+      rate_s = rho2old * tthk * ssold - rho2 * tthk * ssnew
+      if (ssnew > DZERO .and. ssnew < DONE) then
+        aterm = -rho2 * this%swi%alphas
+      else
+        aterm = DZERO
+      end if
     end if
     rhsterm = aterm * h_new(n) - rate_s
     call matrix_sln%add_value_pos(idxglo(idiag), aterm)
@@ -1857,7 +2188,8 @@ contains
 
   !> @brief SWI STO formulation (saltwater model): storage Newton tangent for
   !! cell n. Upgrades the salt-column chord diagonal in swisto_fc_salt to the
-  !! smoothed interface tangent (alphas chain rule). Newton only.
+  !! smoothed interface tangent (alphas chain rule), which in the band below
+  !! the cell bottom is that of salt_sto_fraction. Newton only.
   !<
   subroutine swisto_fn_salt(this, n, matrix_sln, rhs, idxglo, h_new)
     use TdisModule, only: delt
@@ -1873,6 +2205,7 @@ contains
     integer(I4B) :: idiag
     real(DP) :: tled, tp, bt, tthk
     real(DP) :: sc2, rho2, ssnew, sderiv, a_fn
+    logical(LGP) :: chord
     !
     sto => this%sto
     tled = DONE / delt
@@ -1880,12 +2213,23 @@ contains
     tp = sto%dis%top(n)
     bt = sto%dis%bot(n)
     tthk = tp - bt
-    ssnew = sQuadraticSaturation(tp, bt, this%swi%get_zetanew(n), sto%satomega)
-    if (ssnew > DZERO .and. ssnew < DONE) then
-      sc2 = SyCapacity(sto%dis%area(n), this%swi%sy(n))
-      rho2 = sc2 * tled
+    !
+    ! -- the tangent replaces the chord of swisto_fc_salt, so it is added
+    !    under the condition that the chord was added under
+    if (this%swi%tracks_empty_cells()) then
+      sderiv = this%swi%salt_sto_fraction_derivative( &
+               n, this%swi%get_zetanew(n), sto%satomega)
+      chord = sderiv > DZERO
+    else
+      ssnew = sQuadraticSaturation(tp, bt, this%swi%get_zetanew(n), &
+                                   sto%satomega)
       sderiv = sQuadraticSaturationDerivative(tp, bt, this%swi%get_zetanew(n), &
                                               sto%satomega)
+      chord = ssnew > DZERO .and. ssnew < DONE
+    end if
+    if (chord) then
+      sc2 = SyCapacity(sto%dis%area(n), this%swi%sy(n))
+      rho2 = sc2 * tled
       ! net salt tangent d(rate_s)/dh^s = -alphas*rho2*tthk*sderiv; the fc chord
       ! was -alphas*rho2, so the fn delta is alphas*rho2*(1 - tthk*sderiv)
       a_fn = this%swi%alphas * rho2 * (DONE - tthk * sderiv)
@@ -1897,7 +2241,10 @@ contains
   !> @brief SWI STO formulation (saltwater model): storage rate for cell n. The
   !! salt-column storage is the saltwater model's own storage. It is reported
   !! through the SWI storage term (swi%storage) and flowja; the STO storage
-  !! arrays (strgss/strgsy) are set to zero for the cell.
+  !! arrays (strgss/strgsy) are set to zero for the cell. Where the model
+  !! follows empty cells, the drainable rate includes the band below the cell
+  !! bottom (salt_sto_fraction), so the saltwater that fills the band is in
+  !! the storage budget.
   !<
   subroutine swisto_cq_salt(this, n, flowja, h_new, h_old)
     use TdisModule, only: delt
@@ -1912,7 +2259,7 @@ contains
     integer(I4B) :: idiag
     real(DP) :: tled, tp, bt, tthk
     real(DP) :: sc1, rho1, rho1old, sc2, rho2, rho2old
-    real(DP) :: ssnew, ssold, aterm, rhsterm, ratess, ratesy
+    real(DP) :: ssnew, ssold, zeta, aterm, rhsterm, ratess, ratesy
     !
     sto => this%sto
     sto%strgss(n) = DZERO
@@ -1948,7 +2295,15 @@ contains
     else
       rho2old = rho2
     end if
-    ratesy = rho2old * tthk * ssold - rho2 * tthk * ssnew
+    if (this%swi%tracks_empty_cells()) then
+      zeta = this%swi%get_zetanew(n)
+      ratesy = rho2old * tthk * &
+               this%swi%salt_sto_fraction_old(n, this%swi%get_zetaold(n), &
+                                              zeta, sto%satomega) - &
+               rho2 * tthk * this%swi%salt_sto_fraction(n, zeta, sto%satomega)
+    else
+      ratesy = rho2old * tthk * ssold - rho2 * tthk * ssnew
+    end if
     !
     ! -- the saltwater storage is reported through the always-on SWI budget term
     !    (matches how the freshwater interface storage is reported), so it does
