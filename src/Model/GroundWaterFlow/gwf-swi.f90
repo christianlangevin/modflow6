@@ -619,8 +619,9 @@ contains
   !> @brief Report the limited package outflows (see swi_fc_avail): correct
   !! each package's simulated flow and the cell residual held in the flowja
   !! diagonal. Called after csr_diagsum and before the budgets are formed.
-  !! The small residual left in cells with no saltwater (it decreases with
-  !! the solver closure) is reported in the percent discrepancy.
+  !! The small residual left in cells with none of the model's fluid (it
+  !! decreases with the solver closure) is reported in the percent
+  !! discrepancy.
   !<
   subroutine swi_bd(this, bndlist, flowja)
     use ListModule, only: ListType
@@ -654,8 +655,8 @@ contains
   !> @brief Scale c of the empty-zone condition of each cell: the summed
   !! saturated conductance, plus the interface storage coefficient
   !! Sy A |dzeta/dh| / delt in a transient period, plus the head coefficients of
-  !! the stress packages in the cell. a = c (hs - hb) then responds to the
-  !! saltwater head about as the cell balance does, also where storage or a
+  !! the stress packages in the cell. a = c (h - hb) then responds to the
+  !! model's head about as the cell balance does, also where storage or a
   !! boundary dominates the balance (short time steps, low-conductance
   !! layers); with the conductance alone, a cell with a thin zone can be
   !! taken for an empty one and Newton alternates between the two rows. The
@@ -709,7 +710,7 @@ contains
   !! of the cell (set_scale).
   !! b = -F, where F is the cell balance (net inflow) of the assembled row. A
   !! present zone has b = 0 (the cell balances); an empty zone has a = 0 and
-  !! no net saltwater arriving. The Newton row is a blend of the assembled
+  !! no net inflow of the fluid. The Newton row is a blend of the assembled
   !! row and the row of a, weighted by the derivatives of phi, so a zone that
   !! is thin or nearly empty keeps a well-defined row.
   !<
@@ -758,7 +759,8 @@ contains
       f = ax - rhs(n)
       b = -f
       ! -- smoothed: phi = 0 gives a b = mu**2, so an empty zone keeps an
-      !    interface within about alphas * EMPTY_SMOOTHING of the cell bottom
+      !    interface within about |down| * EMPTY_SMOOTHING of the zone
+      !    boundary
       mu = EMPTY_SMOOTHING * c
       r = sqrt(a * a + b * b + DTWO * mu * mu)
       ! -- evaluated without cancellation: where a + b > 0 the direct form
@@ -780,12 +782,12 @@ contains
         wb = DONE - b / r
       end if
       if (a <= b) this%iempty(n) = 1
-      ! -- a cell that holds saltwater but has no conductance, storage, or
+      ! -- a cell that holds the fluid but has no conductance, storage, or
       !    head-dependent stress at all (every connection closed by empty
       !    neighbors or the vertical restriction) and no net inflow has a zero
       !    row, and the blend below weights the row of a by only about
-      !    (mu / a)**2, leaving it nearly singular; no saltwater can enter or
-      !    leave, so hold its head. Where saltwater enters (a well injecting
+      !    (mu / a)**2, leaving it nearly singular; no fluid can enter or
+      !    leave, so hold its head. Where the fluid enters (a well injecting
       !    into an empty cell) the weight of a is order one and the blended
       !    row is well defined.
       if (abs(wb * matrix_sln%get_diag_value(irow) - wa * c) <= &
@@ -798,7 +800,7 @@ contains
       end if
       ! -- Newton row of phi, sign-flipped to keep the model's convention
       !    (negative diagonal): wb * A - wa * da/dx, with
-      !    da/dh(own) = c and da/dh(other) = -c doth / down
+      !    da/dh(own) = c and da/dh(other) = c doth / down
       do ipos = matrix_sln%get_first_col_pos(irow), &
         matrix_sln%get_last_col_pos(irow)
         val = matrix_sln%get_value_pos(ipos)
@@ -1971,9 +1973,14 @@ contains
     !    producing a zero/negative row -- a singular system, or an unphysical
     !    negative conductance where S^s > S^w -- without perturbing normally
     !    saturated cells.
+    !    A model whose zone may empty (iemptyzone) has no minimum thickness;
+    !    its empty-zone rows keep the system nonsingular, and the
+    !    conductance is only kept from going negative.
     if (this%swi%iemptyzone == 0) then
       condf = max(condf, npf%condsat(jas) * ZONE_MINIMUM_THICKNESS / &
                   min(tthkn, tthkm))
+    else
+      condf = max(condf, DZERO)
     end if
   end function swinpf_condf
 
@@ -2078,7 +2085,8 @@ contains
   !!
   !! Empty zones (ZERO_ZONE_THICKNESS): the factor is taken from the donor cell by
   !! the sign of the head difference, without smoothing of the direction.
-  !! Freshwater: 1 for upward flow, sface for downward flow. Saltwater:
+  !! Freshwater: for upward flow, the fraction of freshwater at the top of
+  !! the lower cell (zone_frac); sface for downward flow. Saltwater:
   !! sface for upward flow (interface in the lower cell at or above the
   !! face), sdown for downward flow (saltwater in the upper cell). At zero
   !! head difference the upward side is used for the value and derivatives.
@@ -2113,8 +2121,8 @@ contains
       call sSCurve((zface - ziu) + shift * band, band, dsface, sface)
       dsface = -dsface / band ! d(sface)/d(zeta(iu))
       if (swi%ivertnewton /= 0) then
-        ! directional: upward flow passes; downward flow needs freshwater at
-        ! the face of the upper cell
+        ! directional: upward flow needs freshwater at the top of the lower
+        ! cell; downward flow needs freshwater at the face of the upper cell
         if (swi%hfresh(il) - swi%hfresh(iu) >= DZERO .and. &
             swi%iemptyzone /= 0) then
           ! upward flow needs freshwater at the top of the lower cell (the

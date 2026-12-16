@@ -106,7 +106,9 @@ periods = {
 # is in the sea column, where the freshwater zone of layer 2 is nearly empty:
 # its freshwater row is the empty-zone condition rather than the conductance
 # floors, so the interface sits 3 mm below the top of layer 2 and 14 mm higher
-# in layer 1.
+# in layer 1. The ghb and evt cases end with the area of the base case, as
+# their saltwater packages carry no outflow from cells without saltwater;
+# without the option they remove saltwater.
 area_ref = {
     "swi-zzt-base": (8106.511, 15598.170),
     "swi-zzt-loose": (8106.511, 15598.169),
@@ -401,7 +403,7 @@ def check_output(idx, test):
     toe = int(np.nonzero(thk[-1, 0] > resolution)[0].max())
     assert toe0 < toe < jwell - 5, f"wedge toe moved from {toe0} to {toe}"
 
-    # and has the area of the run without ZERO_ZONE_THICKNESS
+    # and keeps its reference area (area_ref)
     ref = area_ref.get(cases[idx])
     if ref is not None:
         area0, area = thk0.sum() * delr, thk.sum() * delr

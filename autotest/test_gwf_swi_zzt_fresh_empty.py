@@ -143,7 +143,7 @@ def check_output(idx, test):
     ws = pl.Path(test.workspace)
     if cases[idx] == "swi-zzt-fresh-mover":
         lst = (ws / "mfsim.lst").read_text()
-        assert "cannot be used with the" in lst, (
+        assert "The MOVER option of package DRNMVR" in lst, (
             "freshwater DRN with MOVER did not stop with the expected error"
         )
         return
