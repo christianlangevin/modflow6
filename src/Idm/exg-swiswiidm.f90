@@ -37,7 +37,7 @@ module ExgSwiswiInputModule
     'IZEROZONETHK', & ! fortran variable
     'KEYWORD', & ! type
     '', & ! shape
-    'allow zero saltwater zone thickness', & ! longname
+    'allow zero fluid zone thickness', & ! longname
     .false., & ! required
     .false., & ! developmode
     .false., & ! multi-record

@@ -14,7 +14,8 @@ Without ZERO_ZONE_THICKNESS each zone keeps a minimum thickness, which conducts,
 saltwater creeps through cells that hold none into the well cell. With it, a
 cell whose saltwater zone is empty has its saltwater row replaced by the
 condition that holds the interface at the cell bottom, and stress packages
-cannot remove saltwater the cell does not hold.
+cannot remove saltwater the cell does not hold. An empty freshwater zone is
+treated the same way, with the interface held at the cell top.
 
 Cases: the base problem at a tight and at a loose closure; the well in layer
 1; a saltwater GHB, DRN and EVT inland, each in cells without saltwater; a
@@ -32,8 +33,9 @@ Each Newton case checks that:
   * no saltwater flows horizontally between two cells that both hold none;
   * no cell holds isolated saltwater;
   * stress packages in cells without saltwater carry no outflow;
-  * the wedge advances, stays short of the well, and has the area of the
-    run without ZERO_ZONE_THICKNESS to within 0.1%;
+  * the wedge advances, stays short of the well, and keeps its reference
+    area (area_ref), which is within 0.12% of the area of the run without
+    ZERO_ZONE_THICKNESS;
   * zeta is the same in both models, and both budgets conserve mass.
 
 The saturated cell fraction is smoothed over the bottom satomega (1e-6) of
@@ -97,15 +99,22 @@ periods = {
     "swi-zzt-short": [(500.0, 50, False, -1.3), (20 * year, 20, False, -1.3)],
 }
 # wedge cross-section area (m2) after the steady period and at the end, from
-# the run without ZERO_ZONE_THICKNESS; None where it is not compared
+# this run with ZERO_ZONE_THICKNESS; None where it is not compared. The areas
+# differ from the run without the option (8104.947 m2 after the steady period;
+# 15616.862, 15616.861, 10206.969, 15614.695, 15614.505, 12785.303 and
+# 11183.847 m2 at the end) by +0.02% and by -0.09% to -0.12%. The difference
+# is in the sea column, where the freshwater zone of layer 2 is nearly empty:
+# its freshwater row is the empty-zone condition rather than the conductance
+# floors, so the interface sits 3 mm below the top of layer 2 and 14 mm higher
+# in layer 1.
 area_ref = {
-    "swi-zzt-base": (8104.947, 15616.862),
-    "swi-zzt-loose": (8104.947, 15616.861),
-    "swi-zzt-l1": (8104.947, 10206.969),
-    "swi-zzt-ghb": (8104.947, 15614.695),
-    "swi-zzt-evt": (8104.947, 15614.505),
-    "swi-zzt-ss": (8104.947, 12785.303),
-    "swi-zzt-cycle": (8104.947, 11183.847),
+    "swi-zzt-base": (8106.511, 15598.170),
+    "swi-zzt-loose": (8106.511, 15598.169),
+    "swi-zzt-l1": (8106.511, 10197.009),
+    "swi-zzt-ghb": (8106.511, 15598.170),
+    "swi-zzt-evt": (8106.511, 15598.169),
+    "swi-zzt-ss": (8106.511, 12771.880),
+    "swi-zzt-cycle": (8106.511, 11173.773),
 }
 
 nlay, nrow, ncol = 3, 1, 40

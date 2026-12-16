@@ -45,7 +45,7 @@ module SwiSwiExchangeModule
     character(len=LINELENGTH), pointer :: filename => null() !< name of the input file
     integer(I4B), pointer :: inocrossstorage => null() !< dev flag: disable cross-fluid storage newton terms
     integer(I4B), pointer :: inocrossflow => null() !< dev flag: disable cross-fluid flow newton terms
-    integer(I4B), pointer :: izerozonethk => null() !< flag: saltwater zones may empty completely
+    integer(I4B), pointer :: izerozonethk => null() !< flag: saltwater and freshwater zones may empty completely
 
     ! number of connections
     integer(I4B), pointer :: nexg => null() !< number of connections (number of cells in fresh model or salt model)
@@ -237,8 +237,8 @@ contains
     ! source options
     call this%source_options(iout)
 
-    ! empty saltwater zones: the saltwater model replaces the row of a cell
-    ! whose saltwater zone is empty, and both models add Newton terms for
+    ! empty fluid zones: each model replaces the row of a cell whose own
+    ! fluid zone is empty, and both models add Newton terms for
     ! vertical connections. Those rows and terms need Newton and upstream
     ! weighting in both models, and the same-cell fresh-salt matrix entries
     ! and vertical cross-model Newton terms that the developer options remove.
@@ -263,8 +263,10 @@ contains
       end if
       if (ezerr) call store_error_filename(this%filename)
       this%gwf_salt%swi%izerozonethk = 1
+      this%gwf_salt%swi%iemptyzone = 1
       this%gwf_fresh%swi%ivertnewton = 1
       this%gwf_salt%swi%ivertnewton = 1
+      this%gwf_fresh%swi%iemptyzone = 1
     end if
 
     ! the cross-flow Newton terms differentiate the upstream cell's fraction;
@@ -428,11 +430,12 @@ contains
                                               this%gwf_salt%x, &
                                               this%gwf_fresh%xold, &
                                               this%gwf_salt%xold)
-    this%gwf_salt%swi%ifreshoffset = this%gwf_fresh%moffset
     call this%gwf_salt%swi%set_head_pointers(this%gwf_fresh%x, &
                                              this%gwf_salt%x, &
                                              this%gwf_fresh%xold, &
                                              this%gwf_salt%xold)
+    call this%gwf_fresh%swi%set_own_zone(this%gwf_salt%moffset)
+    call this%gwf_salt%swi%set_own_zone(this%gwf_fresh%moffset)
   end subroutine swi_swi_ar
 
   !> @ brief Fill coefficients
@@ -589,7 +592,7 @@ contains
   !! exchange positions, with the matching right-hand-side term.
   !<
   subroutine swi_fn_cross_vert(this, matrix_sln)
-    use GwfSwiModule, only: swi_vfactor
+    use GwfSwiModule, only: swi_vfactor, keep_vfloor
     ! dummy
     class(SwiSwiExchangeType) :: this !<  SwiSwiExchangeType
     class(MatrixBaseType), pointer :: matrix_sln
@@ -624,7 +627,7 @@ contains
             end if
             call swi_vfactor(gwf%swi, gwf%npf, iu, il, f, dfhfu, dfhfl, &
                              dfhsu, dfhsl)
-            if (gwf%swi%izerozonethk == 0 .and. f < DEM6) cycle
+            if (keep_vfloor(gwf%swi) .and. f < DEM6) cycle
             ! derivatives with respect to the other model's heads
             if (gwf%swi%isaltwater == 0) then
               dfu = dfhsu
@@ -921,7 +924,8 @@ contains
     !
     if (found%izerozonethk) then
       write (iout, '(4x,a)') &
-        'Saltwater zones may empty completely (ZERO_ZONE_THICKNESS).'
+        'Saltwater and freshwater zones may empty completely &
+        &(ZERO_ZONE_THICKNESS).'
     end if
     !
     write (iout, '(1x,a)') 'End processing SWI-SWI Exchange options'
