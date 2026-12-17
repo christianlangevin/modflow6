@@ -1326,6 +1326,11 @@ contains
   !! derivative with respect to zeta: zero with the interface at zb, one with
   !! it band into the zone. zsign is +1 for a zone below the interface
   !! (saltwater), -1 for one above it (freshwater).
+  !!
+  !! The S-curve of sface is used, which is flat at both ends: an empty zone
+  !! holds its interface exactly at zb, and a ramp that starts there with a
+  !! corner (sQuadraticSaturation) puts every vertical connection and package
+  !! outflow of that zone on a kink, open on one side and shut on the other.
   !<
   subroutine zone_frac(zb, band, zsign, z, g, dgdz)
     real(DP), intent(in) :: zb
@@ -1334,14 +1339,14 @@ contains
     real(DP), intent(in) :: z
     real(DP), intent(out) :: g
     real(DP), intent(out) :: dgdz
-    real(DP) :: x
+    real(DP) :: x, dgdx
     if (zsign > DZERO) then
       x = z
     else
       x = DTWO * zb - z
     end if
-    g = sQuadraticSaturation(zb + band, zb, x)
-    dgdz = zsign * sQuadraticSaturationDerivative(zb + band, zb, x)
+    call sSCurve(x - zb, band, dgdx, g)
+    dgdz = zsign * dgdx / band
   end subroutine zone_frac
 
   !> @brief True if the vertical conductance factor of this model keeps its

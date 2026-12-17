@@ -102,21 +102,21 @@ periods = {
 # this run with ZERO_ZONE_THICKNESS; None where it is not compared. The areas
 # differ from the run without the option (8104.947 m2 after the steady period;
 # 15616.862, 15616.861, 10206.969, 15614.695, 15614.505, 12785.303 and
-# 11183.847 m2 at the end) by +0.02% and by -0.09% to -0.12%. The difference
+# 11183.847 m2 at the end) by +0.02% and by -0.07% to -0.12%. The difference
 # is in the sea column, where the freshwater zone of layer 2 is nearly empty:
 # its freshwater row is the empty-zone condition rather than the conductance
-# floors, so the interface sits 3 mm below the top of layer 2 and 14 mm higher
+# floors, so the interface sits 4 mm below the top of layer 2 and 14 mm higher
 # in layer 1. The ghb and evt cases end with the area of the base case, as
 # their saltwater packages carry no outflow from cells without saltwater;
 # without the option they remove saltwater.
 area_ref = {
-    "swi-zzt-base": (8106.511, 15598.170),
-    "swi-zzt-loose": (8106.511, 15598.169),
-    "swi-zzt-l1": (8106.511, 10197.009),
-    "swi-zzt-ghb": (8106.511, 15598.170),
-    "swi-zzt-evt": (8106.511, 15598.169),
-    "swi-zzt-ss": (8106.511, 12771.880),
-    "swi-zzt-cycle": (8106.511, 11173.773),
+    "swi-zzt-base": (8106.361, 15598.849),
+    "swi-zzt-loose": (8106.361, 15598.849),
+    "swi-zzt-l1": (8106.361, 10199.861),
+    "swi-zzt-ghb": (8106.361, 15598.849),
+    "swi-zzt-evt": (8106.361, 15598.849),
+    "swi-zzt-ss": (8106.361, 12773.782),
+    "swi-zzt-cycle": (8106.361, 11175.977),
 }
 
 nlay, nrow, ncol = 3, 1, 40
