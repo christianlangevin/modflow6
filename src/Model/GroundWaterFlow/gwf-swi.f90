@@ -1993,7 +1993,8 @@ contains
   !!
   !! Empty zones (ZERO_ZONE_THICKNESS): the factor is taken from the donor cell by
   !! the sign of the head difference, without smoothing of the direction.
-  !! Freshwater: 1 for upward flow, sface for downward flow. Saltwater:
+  !! Freshwater: 1 for upward flow, sface for downward flow, and 1 for
+  !! downward flow into a lower cell that holds no freshwater. Saltwater:
   !! sface for upward flow (interface in the lower cell at or above the
   !! face), sdown for downward flow (saltwater in the upper cell). At zero
   !! head difference the upward side is used for the value and derivatives.
@@ -2030,17 +2031,27 @@ contains
       if (swi%ivertnewton /= 0) then
         ! directional: upward flow passes; downward flow needs freshwater at
         ! the face of the upper cell
+        dfhfl = DZERO
+        dfhsl = DZERO
         if (swi%hfresh(il) - swi%hfresh(iu) >= DZERO) then
           factor = DONE
           dfhfu = DZERO
           dfhsu = DZERO
         else
-          factor = sface
-          dfhfu = dsface * (-swi%alphaf)
-          dfhsu = dsface * swi%alphas
+          ! a lower cell with no freshwater (sdown = 0; less than the minimum
+          ! zone thickness in between) has no freshwater balance of its own,
+          ! so the connection stays open and its freshwater head follows the
+          ! cell above instead of being held only by the residual conductance
+          sdown = sQuadraticSaturation(ZONE_MINIMUM_THICKNESS, DZERO, &
+                                       zface - zil)
+          dsdown = -sQuadraticSaturationDerivative(ZONE_MINIMUM_THICKNESS, &
+                                                   DZERO, zface - zil)
+          factor = sface + (DONE - sface) * (DONE - sdown)
+          dfhfu = sdown * dsface * (-swi%alphaf)
+          dfhsu = sdown * dsface * swi%alphas
+          dfhfl = -(DONE - sface) * dsdown * (-swi%alphaf)
+          dfhsl = -(DONE - sface) * dsdown * swi%alphas
         end if
-        dfhfl = DZERO
-        dfhsl = DZERO
       else
         call sSCurve((swi%hfresh(il) - swi%hfresh(iu)) + DHALF * hband, &
                      hband, dsup, sup)

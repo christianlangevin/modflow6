@@ -245,6 +245,7 @@ In two-fluid mode, vertical conductance depends on the fluid present at the shar
 		Flow-direction switch & Smoothed & Selected by the sign of the head difference \\
 		Interface-position switch & Smoothed & Smoothed \\
 		Saltwater moving downward & Not restricted & Requires saltwater in the upper cell \\
+		Freshwater moving downward into a cell that holds no freshwater & Requires freshwater at the face & Not restricted \\
 		Residual saltwater conductance & Retained & Removed \\
 		Residual freshwater conductance & Retained & Retained \\
 		Newton terms of the restriction & Not included & Included \\
@@ -545,7 +546,7 @@ With the option, three further changes keep saltwater from flowing through a cel
 
 \begin{itemize}
 \item \textbf{Horizontal flow.} The minimum zone thickness is not applied to the saltwater conductance, which is scaled by the upstream saltwater saturated cell fraction and is zero where that cell has no saltwater.
-\item \textbf{Vertical flow.} The factor that multiplies the saturated vertical conductance is taken from the cell that the water leaves, according to the sign of the head difference, without smoothing of the flow direction. Saltwater flowing upward requires saltwater at the face; saltwater flowing downward requires saltwater in the upper cell. Freshwater flowing upward is not restricted; freshwater flowing downward requires freshwater at the face. The residual vertical conductance is not applied in the saltwater model. The Newton-Raphson terms of the vertical factor are included in both models, including the derivatives with respect to the heads of the other model, which are added by the SWI--SWI Exchange.
+\item \textbf{Vertical flow.} The factor that multiplies the saturated vertical conductance is taken from the cell that the water leaves, according to the sign of the head difference, without smoothing of the flow direction. Saltwater flowing upward requires saltwater at the face; saltwater flowing downward requires saltwater in the upper cell. Freshwater flowing upward is not restricted; freshwater flowing downward requires freshwater at the face, unless the lower cell holds no freshwater. That connection is not restricted, because a cell without freshwater has no freshwater balance of its own; its freshwater head then follows the cell above instead of being held only by the residual conductance. The residual vertical conductance is not applied in the saltwater model. The Newton-Raphson terms of the vertical factor are included in both models, including the derivatives with respect to the heads of the other model, which are added by the SWI--SWI Exchange.
 \item \textbf{Stress packages.} Outflow from a saltwater cell through a stress package is multiplied by the saltwater availability of the cell, which increases smoothly from zero with the interface at the cell bottom to one with the interface 1~percent of the cell thickness above it. Inflow is not changed, so a package can bring saltwater into an empty cell. Wells with AUTO\_FLOW\_REDUCE are excluded because they already reduce their rate with the saltwater zone. The MAW, SFR, LAK, and UZF Packages are also excluded, because they solve their own equations with the unreduced aquifer flow. The package budgets report the reduced flows.
 \end{itemize}
 
