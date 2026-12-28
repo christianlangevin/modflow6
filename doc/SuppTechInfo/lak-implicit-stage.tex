@@ -8,6 +8,62 @@ A lake is perched when the groundwater head at every connected cell falls below 
 
 One case still favors the default formulation: a lake whose connected cells dry and rewet under the standard rewetting (REWET) capability rather than the Newton formulation. Rewetting can settle on more than one valid configuration, so the implicit and default approaches, while both mass conserving, may reach different results. The Newton formulation keeps cells active and avoids this ambiguity, and is recommended for implicit lakes that may become perched.
 
+\subsection{Sill Outlets and Coalescing Lakes}
+
+Lakes in neighboring depressions can fill separately, spill from one to the other over the divide between them, and coalesce into one water body when both stages are above the divide. The \texttt{SILL} outlet type of the Lake (LAK) Package represents the divide as a crest with elevation $z_s$ (\texttt{INVERT}) and width $W$ (\texttt{WIDTH}) between the lakes \texttt{LAKEIN} and \texttt{LAKEOUT}. The flow through the other outlet types depends only on the stage of \texttt{LAKEIN} and always leaves that lake. The flow over a sill depends on the stages of both lakes and can go either way. Flow over the sill from \texttt{LAKEIN}, with stage $h_1$, to \texttt{LAKEOUT}, with stage $h_2$, is calculated as
+
+\begin{equation}
+	\label{eqn:lak-sill-flow}
+	Q = \begin{cases}
+		0 & H \le 0 \\
+		\mathrm{sgn} \left( h_1 - h_2 \right) Q_w f \left( x \right) & H > 0
+	\end{cases}
+\end{equation}
+
+\noindent where
+
+\begin{equation}
+	\label{eqn:lak-sill-weir}
+	H = \max \left( h_1, h_2 \right) - z_s, \quad Q_w = \frac{2}{3} C_d W \sqrt{2 g} \, H^{3/2}, \quad x = \frac{\left| h_1 - h_2 \right|}{H},
+\end{equation}
+
+\begin{equation}
+	\label{eqn:lak-sill-submergence}
+	f \left( x \right) = \begin{cases}
+		x \left( 2 - x \right) & x < 1 \\
+		1 & x \ge 1
+	\end{cases}
+\end{equation}
+
+\noindent $H$ is the depth over the crest in the higher lake (L), $Q_w$ is the free-flowing weir flow (L$^3$T$^{-1}$), $C_d$ is the weir discharge coefficient (0.61, unitless), and $g$ is the gravitational acceleration in model units (LT$^{-2}$), which depends on \texttt{LENGTH\_CONVERSION} and \texttt{TIME\_CONVERSION}. When the lower lake is at or below the crest, $f = 1$ and equation~\ref{eqn:lak-sill-flow} is the equation for a \texttt{WEIR} outlet. When both lakes are above the crest, $f$ reduces the flow smoothly to zero as the stages approach each other, with $Q \approx 2 Q_w \left( h_1 - h_2 \right) / H$ for a small stage difference. The function $f$ is a simple form for submerged flow that has a finite slope at equal stages, as needed for the Newton-Raphson formulation.
+
+\subsubsection{Coalescing Lakes}
+
+Coalescing follows from equation~\ref{eqn:lak-sill-flow}; the lakes are not merged explicitly. For lengths in meters and time in days, a crest 1~m wide carries about $1.6 \times 10^5$~m$^3$d$^{-1}$ at a depth of 1~m, which is much larger than most other terms in a lake balance. A small stage difference is therefore enough to carry any imbalance between two lakes above the crest, and the lakes have nearly the same stage. Lakes that fall below the crest separate again, with no flow over the sill.
+
+\subsubsection{Implicit Coupling}
+
+The large change in flow for a small change in stage is also the reason that a \texttt{SILL} outlet requires the \texttt{IMPLICIT} option. The substitution solver uses the flow from another lake calculated in the previous outer iteration, which does not converge for a coupling this strong. In the implicit formulation, the flow is linearized in both stages,
+
+\begin{equation}
+	\label{eqn:lak-sill-linear}
+	Q^{k+1} \approx Q^{k} + \frac{\partial Q}{\partial h_1} \left( h_1^{k+1} - h_1^{k} \right) + \frac{\partial Q}{\partial h_2} \left( h_2^{k+1} - h_2^{k} \right),
+\end{equation}
+
+\noindent where $k$ is the outer iteration. The linearized flow is subtracted from the balance of \texttt{LAKEIN} and added to the balance of \texttt{LAKEOUT}, so the rows of the two lakes are coupled directly in the matrix and the flow is the same in both balances. The derivatives are calculated analytically. For the same reason, a lake connected by a \texttt{SILL} outlet is never switched to the substitution solver, unlike the perched lakes described above.
+
+\subsubsection{Guidance for Use}
+
+The following points apply to the use of \texttt{SILL} outlets:
+
+\begin{itemize}
+	\item The lowest point of the divide controls when the lakes spill, coalesce, and separate, so one sill at that elevation is sufficient for most divides. More than one \texttt{SILL} outlet can connect the same two lakes, for example to approximate a divide with several low points, and the flows are additive.
+	\item The land above the crest becomes lake area when the lakes coalesce. The lake tables or lake-aquifer connections of the two lakes should each include their part of that area, without overlap.
+	\item Solver settings should be specified individually for the Iterative Model Solution instead of relying on a \texttt{COMPLEXITY} option. The closure criterion has the largest effect: the flow over a wide sill is so sensitive to stage that a very small \texttt{OUTER\_DVCLOSE} may not be attainable. The following values were used successfully with small cross-sectional test problems in meters and days, but may need to be adjusted for individual applications: an \texttt{OUTER\_DVCLOSE} of $10^{-6}$~m for sills 1~m wide and $10^{-4}$~m for sills 100~m wide, and delta-bar-delta under-relaxation with \texttt{UNDER\_RELAXATION\_THETA} of 0.8 and \texttt{UNDER\_RELAXATION\_KAPPA} of 0.1, without backtracking. Backtracking did not improve convergence in these problems, and some runs did not converge because of it.
+	\item A \texttt{SILL} outlet cannot provide water to the Water Mover Package, because the full flow over the sill goes to \texttt{LAKEOUT}.
+	\item Coalesced lakes remain separate lakes in the budget and in the Lake Transport and Lake Energy Transport Packages. They exchange solute or energy only with the net flow over the sill and can have different concentrations or temperatures.
+\end{itemize}
+
 \subsection{Examples}
 
 The two formulations are compared with the Pleasant Lake local grid refinement (LGR) model (fig.~\ref{fig:pleasantdomain}), an example distributed with the Modflow-setup model-construction package \citep{leaf2022modflowsetup} that is derived from the Central Sands groundwater and lake-interaction study of \citet{fienen2022centralsands}. The model couples a 200~m parent grid to a 20~m inset grid, centered on Pleasant Lake, through a ghost-node-corrected GWF-GWF exchange; streamflow routing and a water mover connect the two models, and both use the Newton-Raphson formulation. The lake is represented in the inset model with 1{,}382 vertical lakebed connections. For these examples the original transient simulation was reduced to a single steady-state stress period, the lake stage was initialized about 8~m below its converged value, and both formulations were run from that same out-of-equilibrium stage with an outer dependent-variable closure criterion of $10^{-4}$~m and a maximum of 1{,}000 outer iterations.
